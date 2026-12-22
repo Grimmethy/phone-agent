@@ -1,0 +1,86 @@
+#!/bin/sh
+# Privacy check: git runs this on every push (see README, "Privacy check").
+# It scans the commits the push adds and reports file paths, short shas, rule
+# ids and counts. It never prints matched text. Patterns come from the
+# private-values list outside the repo, plus built-in secret and path shapes.
+set -u
+
+LIST="${PHONE_AGENT_PRIVATE_LIST:-$HOME/.config/phone-agent/private-values.txt}"
+ZERO=0000000000000000000000000000000000000000
+
+if [ ! -f "$LIST" ] || ! grep -q -v -E '^[[:space:]]*(#.*)?$' "$LIST"; then
+  echo "privacy-check: no private-values list at $LIST; create it (see README)"
+  exit 1
+fi
+
+TMP=$(mktemp -d) || { echo "privacy-check: cannot create a temp dir"; exit 1; }
+trap 'rm -rf "$TMP"' EXIT
+LIT="$TMP/literal"
+RE="$TMP/regex"
+ALLOW="$TMP/allow"
+FINDINGS="$TMP/findings"
+
+grep -v -E '^[[:space:]]*(#.*)?$' "$LIST" | grep -v -E '^(re|allow):' > "$LIT"
+grep -E '^re:' "$LIST" | sed 's/^re://' > "$RE"
+sed -n 's/^allow:[[:space:]]*//p' "$LIST" > "$ALLOW"
+cat >> "$RE" <<'PATTERNS'
+-----BEGIN [A-Z ]*PRIVATE KEY-----
+gh[pousr]_[A-Za-z0-9]{20,}
+github_pat_[A-Za-z0-9_]{20,}
+sk-[A-Za-z0-9]{20,}
+AKIA[0-9A-Z]{16}
+/home/[A-Za-z0-9._-]+/
+/Users/[A-Za-z0-9._-]+/
+/media/[A-Za-z0-9._-]+/
+PATTERNS
+: > "$FINDINGS"
+
+note() { echo "$1" >> "$FINDINGS"; }
+
+scan_commit() {
+  c=$1
+  short=$(git rev-parse --short "$c") || { echo "privacy-check: git rev-parse failed on $c"; exit 1; }
+
+  for kind in literal regex; do
+    if [ "$kind" = literal ]; then f=$LIT; flag=-F; rule=R1; else f=$RE; flag=-E; rule=R2; fi
+    [ -s "$f" ] || continue
+    git grep -I -l "$flag" -f "$f" "$c" -- > "$TMP/hits" 2> /dev/null
+    rc=$?
+    case $rc in
+      0) sed 's/^[^:]*://' "$TMP/hits" | while IFS= read -r p; do note "$short:$p: $rule"; done ;;
+      1) ;;
+      *) echo "privacy-check: git grep failed on $short"; exit 1 ;;
+    esac
+  done
+
+  git log -1 --format='%an%n%ae%n%cn%ce' "$c" > "$TMP/meta" 2> /dev/null || { echo "privacy-check: git log failed on $short"; exit 1; }
+  if [ -s "$LIT" ] && grep -q -F -f "$LIT" "$TMP/meta"; then note "$short: R1 commit metadata"; fi
+  if [ -s "$RE" ] && grep -q -E -f "$RE" "$TMP/meta"; then note "$short: R2 commit metadata"; fi
+
+  git grep -I -o -h -E '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+[.][A-Za-z]{2,}' "$c" -- > "$TMP/emails" 2> /dev/null
+  rc=$?
+  case $rc in 0|1) ;; *) echo "privacy-check: git grep failed on $short"; exit 1 ;; esac
+  count=$(sort -u "$TMP/emails" | grep -v -E 'noreply|@example[.](com|org)' | grep -v -F -f "$ALLOW" | wc -l | tr -d ' ')
+  if [ "$count" -gt 0 ]; then note "$short: R3 email address count $count"; fi
+}
+
+while read -r lref lsha rref rsha; do
+  [ -n "$lsha" ] || continue
+  [ "$lsha" = "$ZERO" ] && continue
+  if [ "$rsha" = "$ZERO" ]; then
+    commits=$(git rev-list "$lsha" --not --remotes) || { echo "privacy-check: git rev-list failed for $rref"; exit 1; }
+  else
+    commits=$(git rev-list "$lsha" "^$rsha") || { echo "privacy-check: git rev-list failed for $rref"; exit 1; }
+  fi
+  for c in $commits; do scan_commit "$c"; done
+done
+
+if [ -s "$FINDINGS" ]; then
+  n=$(wc -l < "$FINDINGS" | tr -d ' ')
+  echo "privacy-check: refused push: $n finding(s)"
+  cat "$FINDINGS"
+  echo "privacy-check: fix: remove the value or rewrite the commit that holds it, then push again. Matched text is never printed."
+  exit 1
+fi
+echo "privacy-check: clean"
+exit 0
