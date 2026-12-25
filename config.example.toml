@@ -1,0 +1,9 @@
+# Example config. Copy to config.toml (git-ignored) and fill in real values.
+# Real person-, machine- or business-specific values are never committed.
+# The privacy check reads its private-values list from PHONE_AGENT_PRIVATE_LIST.
+
+[agent_manager]
+url = "https://agent-manager.example.com"
+
+[device]
+name = "example-phone"

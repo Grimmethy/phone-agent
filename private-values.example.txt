@@ -1,0 +1,6 @@
+# Example private-values list. Use fake values only in this file.
+# One literal per line. Lines starting with re: are regular expressions.
+# Lines starting with allow: are email addresses the check accepts.
+example-private-value
+re:private-[0-9]{4}
+allow:<name>@<domain>
